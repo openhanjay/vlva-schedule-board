@@ -108,7 +108,7 @@
   .cell.outside { background: var(--color-bg-secondary); cursor: default; }
   .cell.today { background: var(--color-bg); box-shadow: inset 0 0 0 2px #1a1a18; }
   .cell.selected { box-shadow: inset 0 0 0 2px #6ab04c; }
-  .daynum { font-size: 15px; margin-bottom: 6px; }
+  .daynum { font-size: 15px; margin-bottom: 0; }
   .daynum.today { color: var(--color-text); font-weight: 600; }
   .daynum.sun { color: var(--sun-color); }
   .daynum.sat { color: var(--sat-color); }
@@ -140,7 +140,11 @@
   .panel-list-item.active { border-color: var(--color-text); }
   .panel-list-cat { font-size: 11px; font-weight: 500; margin-bottom: 2px; }
   .panel-list-main { font-size: 13px; }
-  .panel-list-variant-wrap { margin-top: 4px; }
+  .panel-list-variant-wrap { margin-top: 6px; }
+  .panel-variant-table { border-collapse: collapse; width: 100%; font-size: 11px; color: var(--color-text-secondary); }
+  .panel-variant-table th { border: 1px solid var(--color-border); padding: 3px 6px; background: var(--color-bg-tertiary); color: var(--color-text-secondary); font-weight: 500; }
+  .panel-variant-table td { border: 1px solid var(--color-border); padding: 3px 6px; text-align: center; background: var(--color-bg); }
+  .panel-variant-table td.pvt-color { font-weight: 500; color: var(--color-text); background: var(--color-bg-secondary); }
   .panel-list-variant { font-size: 11px; color: var(--color-text-secondary); margin-top: 2px; }
   .panel-back-btn { font-size: 12px; color: var(--color-text-secondary); margin-bottom: 12px; display: inline-flex; align-items: center; gap: 4px; cursor: pointer; border: none; background: none; padding: 0; }
   .panel-back-btn:hover { color: var(--color-text); background: none; }
@@ -154,7 +158,7 @@
     width: 100%; padding: 7px 9px; border: 1px solid var(--color-border); border-radius: var(--radius-md);
     font-size: 13px; font-family: inherit; background: var(--color-bg); color: var(--color-text);
   }
-  .variant-row { display: grid; grid-template-columns: 1fr 1fr 0.9fr 26px; gap: 5px; margin-bottom: 6px; align-items: center; }
+  .variant-row { display: grid; grid-template-columns: 1fr 1fr 0.8fr 0.8fr 26px; gap: 5px; margin-bottom: 6px; align-items: center; }
   .variant-row input { padding: 6px 6px; font-size: 12px; min-width: 0; }
   .icon-btn { width: 26px; height: 26px; display:flex; align-items:center; justify-content:center; border:1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-bg); cursor: pointer; flex-shrink: 0; padding: 0; }
   .icon-btn:disabled { opacity: 0.4; cursor: default; }
@@ -270,21 +274,63 @@ function stageLabel(v, cat){
 function apiGet(action, extraParams){
   var url = API_URL + "?action=" + action;
   if (extraParams) Object.keys(extraParams).forEach(function(k){ url += "&" + k + "=" + encodeURIComponent(extraParams[k]); });
-  return fetch(url).then(function(r){ return r.json(); });
+  var controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  var fetchTimer = controller ? setTimeout(function(){ controller.abort(); }, 4000) : null;
+  return fetch(url, controller ? { signal: controller.signal } : {})
+    .then(function(r){ if (fetchTimer) clearTimeout(fetchTimer); return r.json(); })
+    .catch(function(){ if (fetchTimer) clearTimeout(fetchTimer); return {}; });
 }
 function apiPost(body){
   return fetch(API_URL, { method: "POST", body: JSON.stringify(body) }).then(function(r){ return r.json(); });
 }
 function loadEvents(){
   return apiGet("events").then(function(data){ events = data.events || []; }).catch(function(err){
-    showToast("일정을 불러오지 못했습니다. API 주소를 확인해주세요."); console.error(err);
+    console.error(err);
+    return Promise.resolve(); // 실패해도 캘린더는 렌더링
   });
 }
 function loadHolidays(year, month){
   return apiGet("holidays", { year: year, month: month + 1 }).then(function(data){
     (data.holidays || []).forEach(function(h){ holidays[h.date] = h.name; });
-  }).catch(function(){});
+  }).catch(function(){ return Promise.resolve(); });
 }
+
+/* ---------- 반복 일정 (로컬 렌더용) ---------- */
+function getRecurringEvents(dateStr) {
+  var d = new Date(dateStr + "T00:00:00");
+  var dow = d.getDay();
+  var year = d.getFullYear();
+  var month = d.getMonth();
+  var day = d.getDate();
+  var recurring = [];
+
+  var daysInMonth = new Date(year, month + 1, 0).getDate();
+  var lastThursday = 0, lastFriday = 0;
+  for (var dd = daysInMonth; dd >= 1; dd--) {
+    var wd = new Date(year, month, dd).getDay();
+    if (lastThursday === 0 && wd === 4) lastThursday = dd;
+    if (lastFriday === 0 && wd === 5) lastFriday = dd;
+    if (lastThursday && lastFriday) break;
+  }
+
+  if (dow === 4) {
+    var label = (day === lastThursday) ? "브이팀회의&지식DB" : "브이팀회의";
+    // 같은 날 DB에 이미 동일 item이 있으면 skip
+    var alreadyInDB = events.some(function(e){ return e.date === dateStr && e.item === label; });
+    if (!alreadyInDB) {
+      recurring.push({ category: "team", item: label, date: dateStr, _virtual: true });
+    }
+  }
+  if (dow === 5 && day === lastFriday) {
+    var label2 = "오픈한 북클럽";
+    var alreadyInDB2 = events.some(function(e){ return e.date === dateStr && e.item === label2; });
+    if (!alreadyInDB2) {
+      recurring.push({ category: "other", item: label2, date: dateStr, _virtual: true });
+    }
+  }
+  return recurring;
+}
+
 function buildCell(dateStr, dayLabel, isOutside){
   var cell = document.createElement("div");
   cell.className = "cell";
@@ -295,14 +341,34 @@ function buildCell(dateStr, dayLabel, isOutside){
   var isHoliday = !!holidays[dateStr];
   if (isToday) cell.className += " today";
   if (selectedDate === dateStr) cell.className += " selected";
+
+  // 날짜 헤더 행: 숫자 + 반복일정 태그 나란히
+  var headerRow = document.createElement("div");
+  headerRow.style.cssText = "display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-bottom:6px;";
+
   var num = document.createElement("div");
   num.textContent = dayLabel;
   num.className = "daynum" + (isToday ? " today" : (dow===0 || isHoliday ? " sun" : (dow===6 ? " sat" : "")));
-  cell.appendChild(num);
+  headerRow.appendChild(num);
+
   if (isHoliday){
-    var hname = document.createElement("div"); hname.className = "holiday-name"; hname.textContent = holidays[dateStr];
-    cell.appendChild(hname);
+    var hname = document.createElement("div"); hname.className = "holiday-name"; hname.style.margin="0"; hname.textContent = holidays[dateStr];
+    headerRow.appendChild(hname);
   }
+
+  // 반복 일정 태그 (DB에 없는 경우에만 가상으로 표시)
+  var recurringEvs = getRecurringEvents(dateStr);
+  recurringEvs.forEach(function(ev){
+    var c = CATS[ev.category] || CATS.other;
+    var tag = document.createElement("span");
+    tag.textContent = ev.item;
+    tag.style.cssText = "font-size:9px;font-weight:500;padding:2px 6px;border-radius:4px;background:" + c.bg + ";color:" + c.text + ";white-space:nowrap;cursor:pointer;";
+    tag.addEventListener("click", function(e){ e.stopPropagation(); selectedDate = dateStr; render(); renderPanelList(dateStr); });
+    headerRow.appendChild(tag);
+  });
+
+  cell.appendChild(headerRow);
+
   var dayEvents = events.filter(function(e){ return e.date === dateStr; });
   dayEvents.forEach(function(ev){
     var c = CATS[ev.category] || CATS.other;
@@ -335,7 +401,24 @@ function render(){
 }
 function refreshAll(){
   grid.innerHTML = '<div class="loading-text"><span class="spinner-inline"></span>일정을 불러오는 중...</div>';
+
+  // 5초 안에 응답 없으면 빈 캘린더 강제 렌더링
+  var timedOut = false;
+  var timer = setTimeout(function(){
+    timedOut = true;
+    events = [];
+    render();
+    if (selectedDate) renderPanelList(selectedDate);
+  }, 5000);
+
   Promise.all([loadEvents(), loadHolidays(view.year, view.month)]).then(function(){
+    if (timedOut) return;
+    clearTimeout(timer);
+    render();
+    if (selectedDate) renderPanelList(selectedDate);
+  }).catch(function(){
+    if (timedOut) return;
+    clearTimeout(timer);
     render();
     if (selectedDate) renderPanelList(selectedDate);
   });
@@ -343,12 +426,14 @@ function refreshAll(){
 function renderPanelList(dateStr){
   selectedDate = dateStr; panel.innerHTML = "";
   var dateEl = document.createElement("div"); dateEl.className = "panel-date"; dateEl.textContent = fmtDateKorean(dateStr); panel.appendChild(dateEl);
-  var dayEvents = events.filter(function(e){ return e.date === dateStr; });
+  var dbEvents = events.filter(function(e){ return e.date === dateStr; });
+  var virtualEvents = getRecurringEvents(dateStr);
+  var allEvents = dbEvents.concat(virtualEvents);
   var subtitle = document.createElement("div"); subtitle.className = "panel-subtitle";
-  subtitle.textContent = dayEvents.length > 0 ? "일정 " + dayEvents.length + "건" : "등록된 일정이 없습니다"; panel.appendChild(subtitle);
+  subtitle.textContent = allEvents.length > 0 ? "일정 " + allEvents.length + "건" : "등록된 일정이 없습니다"; panel.appendChild(subtitle);
   var addBtn = document.createElement("button"); addBtn.className = "primary panel-add-btn"; addBtn.textContent = "+ 새 일정 추가";
   addBtn.addEventListener("click", function(){ renderPanelForm(dateStr, null); }); panel.appendChild(addBtn);
-  dayEvents.forEach(function(ev){
+  allEvents.forEach(function(ev){
     var c = CATS[ev.category] || CATS.other;
     var item = document.createElement("div"); item.className = "panel-list-item";
     item.style.background = c.bg;
@@ -363,40 +448,62 @@ function renderPanelList(dateStr){
       var parsedVariants = parseVariants(ev.variants).filter(function(v){ return v.color || v.size || v.qty || v.parentColor; });
       var colorGroups = {};
       var colorOrder = [];
-      var sizeOnlyLines = [];
+      var sizeOnlyRows = [];
       parsedVariants.forEach(function(v){
         if (v.type === "size"){
           if (v.parentColor){
             var key = v.parentColor;
             if (!(key in colorGroups)){ colorGroups[key] = []; colorOrder.push(key); }
-            colorGroups[key].push([v.size, v.qty].filter(Boolean).join("-"));
+            colorGroups[key].push({ size: v.size, qty: v.qty, cutQty: v.cutQty });
           } else {
-            sizeOnlyLines.push([v.size, v.qty].filter(Boolean).join("-"));
+            sizeOnlyRows.push({ size: v.size, qty: v.qty, cutQty: v.cutQty });
           }
         } else {
           var key = v.color || "";
           if (!(key in colorGroups)){ colorGroups[key] = []; colorOrder.push(key); }
-          colorGroups[key].push([v.size, v.qty].filter(Boolean).join("-"));
+          colorGroups[key].push({ size: v.size, qty: v.qty, cutQty: v.cutQty });
         }
       });
-      var variantLines = colorOrder.map(function(c){
-        var detail = colorGroups[c].join(", ");
-        return c ? (c + ": " + detail) : detail;
-      }).concat(sizeOnlyLines);
-
-      if (variantLines.length > 0){
-        var variantWrap = document.createElement("div");
-        variantWrap.className = "panel-list-variant-wrap";
-        variantLines.forEach(function(line){
-          var lineEl = document.createElement("div");
-          lineEl.className = "panel-list-variant";
-          lineEl.textContent = line;
-          variantWrap.appendChild(lineEl);
+      var hasAnyRows = colorOrder.length > 0 || sizeOnlyRows.length > 0;
+      if (hasAnyRows){
+        var showQty4 = ev.stage !== "instruct";
+        var qty4Label = ev.stage === "completed" ? "입고수량" : "재단수량";
+        var table = document.createElement("table"); table.className = "panel-variant-table";
+        var thead = document.createElement("thead"); var trHead = document.createElement("tr");
+        var headerCols = showQty4 ? ["컬러","사이즈","수량",qty4Label] : ["컬러","사이즈","수량"];
+        headerCols.forEach(function(h){ var th = document.createElement("th"); th.textContent = h; trHead.appendChild(th); });
+        thead.appendChild(trHead); table.appendChild(thead);
+        var tbody = document.createElement("tbody");
+        colorOrder.forEach(function(c){
+          var rows = colorGroups[c];
+          rows.forEach(function(r, ri){
+            var tr = document.createElement("tr");
+            if (ri === 0){ var tdColor = document.createElement("td"); tdColor.className = "pvt-color"; tdColor.textContent = c || "-"; tdColor.rowSpan = rows.length; tr.appendChild(tdColor); }
+            var tdSize = document.createElement("td"); tdSize.textContent = r.size || "-"; tr.appendChild(tdSize);
+            var tdQty = document.createElement("td"); tdQty.textContent = r.qty || "-"; tr.appendChild(tdQty);
+            if (showQty4){ var tdCutQty = document.createElement("td"); tdCutQty.textContent = r.cutQty || "-"; tr.appendChild(tdCutQty); }
+            tbody.appendChild(tr);
+          });
         });
-        item.appendChild(variantWrap);
+        sizeOnlyRows.forEach(function(r){
+          var tr = document.createElement("tr");
+          var tdColor = document.createElement("td"); tdColor.className = "pvt-color"; tdColor.textContent = "-"; tr.appendChild(tdColor);
+          var tdSize = document.createElement("td"); tdSize.textContent = r.size || "-"; tr.appendChild(tdSize);
+          var tdQty = document.createElement("td"); tdQty.textContent = r.qty || "-"; tr.appendChild(tdQty);
+          if (showQty4){ var tdCutQty = document.createElement("td"); tdCutQty.textContent = r.cutQty || "-"; tr.appendChild(tdCutQty); }
+          tbody.appendChild(tr);
+        });
+        table.appendChild(tbody);
+        var variantWrap = document.createElement("div"); variantWrap.className = "panel-list-variant-wrap"; variantWrap.appendChild(table); item.appendChild(variantWrap);
       }
     }
-    item.addEventListener("click", function(){ renderPanelForm(dateStr, ev); }); panel.appendChild(item);
+    // 가상 반복일정은 클릭 시 폼 열기 (신규 등록으로)
+    if (ev._virtual) {
+      item.addEventListener("click", function(){ renderPanelForm(dateStr, null); });
+    } else {
+      item.addEventListener("click", function(){ renderPanelForm(dateStr, ev); });
+    }
+    panel.appendChild(item);
   });
 }
 function renderPanelForm(dateStr, ev){
@@ -430,6 +537,7 @@ function renderPanelForm(dateStr, ev){
     var lab = document.createElement("div"); lab.className = "field-label"; lab.textContent = "단계"; wrap.appendChild(lab);
     var sel = document.createElement("select");
     getStages(cat).forEach(function(s){ var o=document.createElement("option"); o.value=s.value; o.textContent=s.label; if(s.value===val) o.selected=true; sel.appendChild(o); });
+    sel.addEventListener("change", function(){ recordPicked = false; renderFormFields(sel.value); });
     wrap.appendChild(sel); fields["stage"]=sel; formArea.appendChild(wrap);
   }
   var variantListEl;
@@ -437,56 +545,75 @@ function renderPanelForm(dateStr, ev){
     variantListEl.innerHTML = "";
     var colorOptions = variants.filter(function(v){ return v.type !== "size" && v.color; }).map(function(v){ return v.color; });
     var uniqueColors = colorOptions.filter(function(c, i){ return colorOptions.indexOf(c) === i; });
-
+    var currentStageVal = fields.stage ? fields.stage.value : "";
+    var qty4Label = currentStageVal === "completed" ? "입고수량" : "재단수량";
     variants.forEach(function(v, idx){
-      var row = document.createElement("div");
-      row.className = "variant-row";
+      var row = document.createElement("div"); row.className = "variant-row";
+      var showQty4 = currentStageVal !== "instruct";
+      row.style.gridTemplateColumns = showQty4 ? "1fr 1fr 0.8fr 0.8fr 26px" : "1fr 1fr 0.9fr 26px";
       if (v.type === "size"){
-        var sel = document.createElement("select");
-        sel.style.fontSize = "12px";
-        sel.style.padding = "6px 4px";
-        var placeholderOpt = document.createElement("option");
-        placeholderOpt.value = ""; placeholderOpt.textContent = "컬러 선택";
-        sel.appendChild(placeholderOpt);
-        uniqueColors.forEach(function(c){
-          var o = document.createElement("option");
-          o.value = c; o.textContent = c;
-          if (v.parentColor === c) o.selected = true;
-          sel.appendChild(o);
-        });
-        sel.addEventListener("change", function(){ v.parentColor = sel.value; });
-        row.appendChild(sel);
-        ["size","qty"].forEach(function(k, ci){
-          var inp = document.createElement("input"); inp.type="text"; inp.placeholder=["사이즈","수량"][ci]; inp.value=v[k]||"";
-          inp.addEventListener("input", function(){ v[k]=inp.value; }); row.appendChild(inp);
-        });
+        var sel = document.createElement("select"); sel.style.fontSize="12px"; sel.style.padding="6px 4px";
+        var placeholderOpt = document.createElement("option"); placeholderOpt.value=""; placeholderOpt.textContent="컬러 선택"; sel.appendChild(placeholderOpt);
+        uniqueColors.forEach(function(c){ var o=document.createElement("option"); o.value=c; o.textContent=c; if(v.parentColor===c) o.selected=true; sel.appendChild(o); });
+        sel.addEventListener("change", function(){ v.parentColor=sel.value; }); row.appendChild(sel);
+        var sizeKeys = showQty4 ? ["size","qty","cutQty"] : ["size","qty"];
+        var sizePlaceholders = showQty4 ? ["사이즈","수량",qty4Label] : ["사이즈","수량"];
+        sizeKeys.forEach(function(k, ci){ var inp=document.createElement("input"); inp.type="text"; inp.placeholder=sizePlaceholders[ci]; inp.value=v[k]||""; inp.addEventListener("input",function(){ v[k]=inp.value; }); row.appendChild(inp); });
       } else {
-        ["color","size","qty"].forEach(function(k, ci){
-          var inp = document.createElement("input"); inp.type="text"; inp.placeholder=["컬러","사이즈","수량"][ci]; inp.value=v[k]||"";
-          inp.addEventListener("input", function(){ v[k]=inp.value; });
-          if (k === "color") inp.addEventListener("blur", function(){ renderVariantRows(); });
-          row.appendChild(inp);
-        });
+        var colorKeys = showQty4 ? ["color","size","qty","cutQty"] : ["color","size","qty"];
+        var colorPlaceholders = showQty4 ? ["컬러","사이즈","수량",qty4Label] : ["컬러","사이즈","수량"];
+        colorKeys.forEach(function(k, ci){ var inp=document.createElement("input"); inp.type="text"; inp.placeholder=colorPlaceholders[ci]; inp.value=v[k]||""; inp.addEventListener("input",function(){ v[k]=inp.value; }); if(k==="color") inp.addEventListener("blur",function(){ renderVariantRows(); }); row.appendChild(inp); });
       }
-      var rmBtn = document.createElement("button"); rmBtn.className="icon-btn"; rmBtn.textContent="✕"; rmBtn.disabled=variants.length===1;
-      rmBtn.addEventListener("click", function(){ if(variants.length===1) return; variants.splice(idx,1); renderVariantRows(); });
+      var rmBtn=document.createElement("button"); rmBtn.className="icon-btn"; rmBtn.textContent="✕"; rmBtn.disabled=variants.length===1;
+      rmBtn.addEventListener("click",function(){ if(variants.length===1) return; variants.splice(idx,1); renderVariantRows(); });
       row.appendChild(rmBtn); variantListEl.appendChild(row);
     });
   }
-  function renderFormFields(){
-    formArea.innerHTML = ""; fields = {};
+  var recordPicked = false;
+  var pickedCompany = "", pickedItem = "";
+  function renderProductionFields(){
+    field("업체명","company", recordPicked ? pickedCompany : (isEdit?ev.company:""));
+    field("상품명","item", recordPicked ? pickedItem : (isEdit?ev.item:""));
+    var vLabel=document.createElement("div"); vLabel.className="variant-row";
+    var currentStageForLabel = fields.stage ? fields.stage.value : "";
+    var showQty4Header = currentStageForLabel !== "instruct";
+    vLabel.style.gridTemplateColumns = showQty4Header ? "1fr 1fr 0.8fr 0.8fr 26px" : "1fr 1fr 0.9fr 26px";
+    vLabel.style.marginBottom="4px";
+    var headerLabels = showQty4Header ? ["컬러","사이즈","수량", currentStageForLabel==="completed" ? "입고수량" : "재단수량"] : ["컬러","사이즈","수량"];
+    headerLabels.forEach(function(t){ var lab=document.createElement("div"); lab.className="field-label"; lab.style.margin="0"; lab.textContent=t; vLabel.appendChild(lab); });
+    vLabel.appendChild(document.createElement("div")); formArea.appendChild(vLabel);
+    variantListEl=document.createElement("div"); formArea.appendChild(variantListEl); renderVariantRows();
+    var addBtnRow=document.createElement("div"); addBtnRow.style.display="flex"; addBtnRow.style.gap="6px"; addBtnRow.style.marginTop="2px";
+    var addColorBtn=document.createElement("button"); addColorBtn.textContent="+ 컬러 추가";
+    addColorBtn.addEventListener("click",function(){ variants.push({type:"color",color:"",size:"",qty:"",cutQty:""}); renderVariantRows(); }); addBtnRow.appendChild(addColorBtn);
+    var addSizeBtn=document.createElement("button"); addSizeBtn.textContent="+ 사이즈 추가";
+    addSizeBtn.addEventListener("click",function(){ variants.push({type:"size",size:"",qty:"",cutQty:""}); renderVariantRows(); }); addBtnRow.appendChild(addSizeBtn);
+    formArea.appendChild(addBtnRow);
+  }
+  function renderInstructPicker(currentStageVal){
+    var hint=document.createElement("div"); hint.className="field-label"; hint.style.marginBottom="8px";
+    hint.textContent="투입일로 등록된 기록을 선택하면 업체명·상품명·옵션이 채워집니다."; formArea.appendChild(hint);
+    var records=findProductionInstructRecords();
+    if (records.length===0){
+      var emptyMsg=document.createElement("div"); emptyMsg.className="panel-subtitle"; emptyMsg.textContent="등록된 투입일 기록이 없습니다."; formArea.appendChild(emptyMsg);
+    } else {
+      records.forEach(function(rec){
+        var recItem=document.createElement("div"); recItem.className="panel-list-item";
+        var recDate=document.createElement("div"); recDate.className="panel-list-cat"; recDate.textContent=fmtDateKorean(rec.date); recItem.appendChild(recDate);
+        var recMain=document.createElement("div"); recMain.className="panel-list-main"; recMain.textContent=(rec.company||"")+" · "+(rec.item||""); recItem.appendChild(recMain);
+        recItem.addEventListener("click",function(){ pickedCompany=rec.company||""; pickedItem=rec.item||""; variants=rec.variants?parseVariants(rec.variants):[{type:"color",color:"",size:"",qty:"",cutQty:""}]; recordPicked=true; renderFormFields(currentStageVal); });
+        formArea.appendChild(recItem);
+      });
+    }
+  }
+  function renderFormFields(forcedStage){
+    formArea.innerHTML=""; fields={};
     if (cat==="production"){
-      stageSelect(isEdit?ev.stage:getStages(cat)[0].value); field("업체명","company",isEdit?ev.company:""); field("상품명","item",isEdit?ev.item:"");
-      var vLabel=document.createElement("div"); vLabel.className="variant-row"; vLabel.style.marginBottom="4px";
-      ["컬러","사이즈","수량"].forEach(function(t){ var lab=document.createElement("div"); lab.className="field-label"; lab.style.margin="0"; lab.textContent=t; vLabel.appendChild(lab); });
-      vLabel.appendChild(document.createElement("div")); formArea.appendChild(vLabel);
-      variantListEl=document.createElement("div"); formArea.appendChild(variantListEl); renderVariantRows();
-      var addBtnRow=document.createElement("div"); addBtnRow.style.display="flex"; addBtnRow.style.gap="6px"; addBtnRow.style.marginTop="2px";
-      var addColorBtn=document.createElement("button"); addColorBtn.textContent="+ 컬러 추가";
-      addColorBtn.addEventListener("click",function(){ variants.push({type:"color",color:"",size:"",qty:""}); renderVariantRows(); }); addBtnRow.appendChild(addColorBtn);
-      var addSizeBtn=document.createElement("button"); addSizeBtn.textContent="+ 사이즈 추가";
-      addSizeBtn.addEventListener("click",function(){ variants.push({type:"size",size:"",qty:""}); renderVariantRows(); }); addBtnRow.appendChild(addSizeBtn);
-      formArea.appendChild(addBtnRow);
+      var initialStage=forcedStage!==undefined?forcedStage:(isEdit?ev.stage:getStages(cat)[0].value);
+      stageSelect(initialStage);
+      var currentStage=fields.stage?fields.stage.value:initialStage;
+      if (currentStage!=="instruct"&&!isEdit&&!recordPicked){ renderInstructPicker(currentStage); }
+      else { renderProductionFields(); }
     } else if (cat==="shoot"){
       stageSelect(isEdit?ev.stage:getStages(cat)[0].value); field("업체명","company",isEdit?ev.company:""); field("상품명","item",isEdit?ev.item:"");
     } else if (cat==="leave"){ field("성함","item",isEdit?ev.item:""); field("내용","description",isEdit?ev.description:"",true);
@@ -520,29 +647,39 @@ function refreshAllAndShowList(dateStr){
   Promise.all([loadEvents(), loadHolidays(view.year, view.month)]).then(function(){ render(); renderPanelList(dateStr); });
 }
 function parseVariants(str){
-  if (!str) return [{type:"color",color:"",size:"",qty:""}];
+  if (!str) return [{type:"color",color:"",size:"",qty:"",cutQty:""}];
   return str.split(";").map(function(part){
-    part = part.trim();
-    if (part.indexOf("*") === 0){
-      var bits = part.substring(1).split("/").map(function(s){return s.trim();});
-      return {type:"size", parentColor: bits[0]||"", size: bits[1]||"", qty: bits[2]||""};
-    }
-    var bits = part.split("/").map(function(s){return s.trim();});
-    return {type:"color", color:bits[0]||"", size:bits[1]||"", qty:bits[2]||""};
+    part=part.trim();
+    if (part.indexOf("*")===0){ var bits=part.substring(1).split("/").map(function(s){return s.trim();}); return {type:"size",parentColor:bits[0]||"",size:bits[1]||"",qty:bits[2]||"",cutQty:bits[3]||""}; }
+    var bits=part.split("/").map(function(s){return s.trim();}); return {type:"color",color:bits[0]||"",size:bits[1]||"",qty:bits[2]||"",cutQty:bits[3]||""};
   });
 }
 function stringifyVariants(arr){
-  return arr.filter(function(v){return v.color||v.size||v.qty;}).map(function(v){
-    if (v.type === "size"){
-      return "*" + [v.parentColor||"", v.size, v.qty].join("/");
-    }
-    return [v.color,v.size,v.qty].join("/");
+  return arr.filter(function(v){return v.color||v.size||v.qty||v.cutQty;}).map(function(v){
+    if (v.type==="size"){ return "*"+[v.parentColor||"",v.size,v.qty,v.cutQty||""].join("/"); }
+    return [v.color,v.size,v.qty,v.cutQty||""].join("/");
   }).join("; ");
+}
+function findProductionInstructRecords(){
+  return events.filter(function(e){ return e.category==="production"&&e.stage==="instruct"; }).slice().sort(function(a,b){ return a.date<b.date?1:-1; });
 }
 document.getElementById("prev-btn").addEventListener("click",function(){ view.month--; if(view.month<0){view.month=11;view.year--;} refreshAll(); });
 document.getElementById("next-btn").addEventListener("click",function(){ view.month++; if(view.month>11){view.month=0;view.year++;} refreshAll(); });
 document.getElementById("today-btn").addEventListener("click",function(){ view.year=today.getFullYear(); view.month=today.getMonth(); refreshAll(); });
 document.getElementById("refresh-btn").addEventListener("click",refreshAll);
+
+    thursdays.forEach(function(th,idx){
+      if (th<start||th>end) return;
+      var isLast=idx===thursdays.length-1;
+      result.push({date:fmt(th.getFullYear(),th.getMonth(),th.getDate()),category:"team",stage:"",company:"",item:isLast?"브이팀회의&지식DB":"브이팀회의",imageUrl:"",variants:"",description:""});
+    });
+    if (lastFriday&&lastFriday>=start&&lastFriday<=end){
+      result.push({date:fmt(lastFriday.getFullYear(),lastFriday.getMonth(),lastFriday.getDate()),category:"other",stage:"",company:"",item:"오픈한 북클럽",imageUrl:"",variants:"",description:""});
+    }
+    cursor.setMonth(cursor.getMonth()+1);
+  }
+  return result;
+}
 refreshAll();
 </script>
 </body>
